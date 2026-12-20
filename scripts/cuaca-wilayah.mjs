@@ -1,0 +1,215 @@
+// Prakiraan cuaca per wilayah untuk aplikasi Titik Tapak.
+//
+// Dijalankan tiap jam oleh .github/workflows/cuaca-wilayah.yml (repo publik: menit Actions gratis).
+// Mengambil prakiraan per jam untuk kisi tetap tiap wilayah sekali saja, lalu menulis satu berkas JSON yang dibaca
+// semua HP. Dengan begitu jumlah akun tidak menambah permintaan ke layanan cuaca, dan batas harian per IP di
+// jaringan pengguna (Open-Meteo gratis: 10.000 panggilan per hari per IP) tidak lagi menghentikan cuaca.
+//
+// Sumber utama Open-Meteo; bila menolak (mis. kode 429) dipakai MET Norway (Locationforecast 2.0, CC BY 4.0),
+// yang meminta User-Agent berisi nama aplikasi dan alamat kontak (di sini alamat repo ini).
+//
+// Format keluaran sama dengan kisi yang disimpan aplikasi (src/lib/kuotaCuaca.ts: kemasGrid/bukaGrid).
+
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const WILAYAH = [
+  // Kalimantan Utara: Krayan, Malinau, Bulungan, Tarakan, Nunukan dan sekitarnya
+  { id: "kaltara", nama: "Kalimantan Utara", utara: 4.75, selatan: 1.0, barat: 114.5, timur: 118.25, langkah: 0.25 }
+];
+
+export const JUMLAH_JAM = 72;
+const USER_AGENT = "TitikTapak/1.0 (+https://github.com/zalukhunopal-tech/titik-tapak-rilis)";
+
+export function titikWilayah(w) {
+  const kolom = Math.round((w.timur - w.barat) / w.langkah) + 1;
+  const baris = Math.round((w.utara - w.selatan) / w.langkah) + 1;
+  const titik = [];
+  for (let r = 0; r < baris; r++) {
+    for (let c = 0; c < kolom; c++) {
+      titik.push({ lat: +(w.utara - r * w.langkah).toFixed(4), lng: +(w.barat + c * w.langkah).toFixed(4) });
+    }
+  }
+  return { kolom, baris, titik };
+}
+
+const bulat = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : 0);
+
+/** Arah datang angin + kecepatan (m/dtk) -> komponen u (ke timur) dan v (ke utara) */
+export function komponenAngin(kecepatan, dariDerajat) {
+  const rad = (dariDerajat * Math.PI) / 180;
+  return { u: -kecepatan * Math.sin(rad), v: -kecepatan * Math.cos(rad) };
+}
+
+/** Jam-jam keluaran: mulai jam penuh sekarang (UTC), sebanyak JUMLAH_JAM */
+export function jamKeluaran(sekarangMs) {
+  const awal = Math.floor(sekarangMs / 3_600_000) * 3_600_000;
+  return Array.from({ length: JUMLAH_JAM }, (_, i) => awal + i * 3_600_000);
+}
+
+/** Susun kisi dari nilai per titik: nilai(i, waktuMs) -> {suhu, hujan, awan, kecepatan, arah} atau null */
+export function susunKisi(w, kolom, baris, n, waktu, nilai, sekarangMs) {
+  const kosong = () => waktu.map(() => new Array(n).fill(0));
+  const suhu = kosong();
+  const hujan = kosong();
+  const awan = kosong();
+  const anginU = kosong();
+  const anginV = kosong();
+  for (let i = 0; i < n; i++) {
+    let terakhir = null;
+    waktu.forEach((t, j) => {
+      const x = nilai(i, t) ?? terakhir;
+      if (!x) return;
+      terakhir = x;
+      const { u, v } = komponenAngin(x.kecepatan, x.arah);
+      suhu[j][i] = bulat(x.suhu);
+      hujan[j][i] = bulat(Math.max(0, x.hujan));
+      awan[j][i] = bulat(Math.min(100, Math.max(0, x.awan)));
+      anginU[j][i] = bulat(u);
+      anginV[j][i] = bulat(v);
+    });
+  }
+  return {
+    id: w.id,
+    nama: w.nama,
+    batas: { utara: w.utara, selatan: w.selatan, barat: w.barat, timur: w.timur },
+    kolom,
+    baris,
+    waktu,
+    diambilPada: sekarangMs,
+    suhu,
+    hujan,
+    awan,
+    anginU,
+    anginV
+  };
+}
+
+/* ---------- Open-Meteo ---------- */
+
+export function urlOpenMeteo(titik) {
+  const p = new URLSearchParams({
+    latitude: titik.map((t) => t.lat).join(","),
+    longitude: titik.map((t) => t.lng).join(","),
+    hourly: "temperature_2m,precipitation,cloud_cover,wind_speed_10m,wind_direction_10m",
+    wind_speed_unit: "ms",
+    timezone: "GMT",
+    forecast_days: "4"
+  });
+  return `https://api.open-meteo.com/v1/forecast?${p}`;
+}
+
+export function uraiOpenMeteo(json, n) {
+  const daftar = Array.isArray(json) ? json : [json];
+  if (daftar.length !== n) throw new Error(`Open-Meteo: ${daftar.length} lokasi, diharapkan ${n}`);
+  return daftar.map((lok) => {
+    const h = lok.hourly ?? {};
+    const peta = new Map();
+    (h.time ?? []).forEach((t, j) => {
+      peta.set(Date.parse(`${t}Z`), {
+        suhu: h.temperature_2m?.[j],
+        hujan: h.precipitation?.[j] ?? 0,
+        awan: h.cloud_cover?.[j] ?? 0,
+        kecepatan: h.wind_speed_10m?.[j] ?? 0,
+        arah: h.wind_direction_10m?.[j] ?? 0
+      });
+    });
+    return peta;
+  });
+}
+
+async function ambilOpenMeteo(titik, ambil) {
+  const res = await ambil(urlOpenMeteo(titik), { headers: { "User-Agent": USER_AGENT } });
+  if (!res.ok) throw new Error(`Open-Meteo menolak (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  return uraiOpenMeteo(await res.json(), titik.length);
+}
+
+/* ---------- MET Norway ---------- */
+
+export function uraiMetNorway(json) {
+  const peta = new Map();
+  for (const s of json?.properties?.timeseries ?? []) {
+    const d = s.data?.instant?.details ?? {};
+    const satuJam = s.data?.next_1_hours?.details?.precipitation_amount;
+    const enamJam = s.data?.next_6_hours?.details?.precipitation_amount;
+    peta.set(Date.parse(s.time), {
+      suhu: d.air_temperature,
+      hujan: typeof satuJam === "number" ? satuJam : typeof enamJam === "number" ? enamJam / 6 : 0,
+      awan: d.cloud_area_fraction ?? 0,
+      kecepatan: d.wind_speed ?? 0,
+      arah: d.wind_from_direction ?? 0
+    });
+  }
+  return peta;
+}
+
+const jeda = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ambilMetNorway(titik, ambil, jedaMs = 120) {
+  const hasil = new Array(titik.length);
+  const SEJAJAR = 4;
+  let berikut = 0;
+  async function pekerja() {
+    while (berikut < titik.length) {
+      const i = berikut++;
+      const { lat, lng } = titik[i];
+      const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${lat}&lon=${lng}`;
+      let res = null;
+      for (let coba = 0; coba < 3; coba++) {
+        res = await ambil(url, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" } });
+        if (res.ok) break;
+        await jeda(1000 * (coba + 1));
+      }
+      if (!res?.ok) throw new Error(`MET Norway menolak (${res?.status}) di ${lat},${lng}`);
+      hasil[i] = uraiMetNorway(await res.json());
+      if (jedaMs) await jeda(jedaMs);
+    }
+  }
+  await Promise.all(Array.from({ length: SEJAJAR }, pekerja));
+  return hasil;
+}
+
+/** Nilai di waktu t dari peta per jam; MET Norway berselang 6 jam di hari ketiga, jadi diambil jam terdekat sebelumnya */
+export function nilaiPada(peta, t) {
+  if (peta.has(t)) return peta.get(t);
+  let terbaik = null;
+  let tTerbaik = -Infinity;
+  for (const [w, x] of peta) {
+    if (w <= t && w > tTerbaik && t - w <= 6 * 3_600_000) {
+      terbaik = x;
+      tTerbaik = w;
+    }
+  }
+  return terbaik;
+}
+
+/* ---------- Utama ---------- */
+
+export async function buatBerkas({ ambil = fetch, sekarangMs = Date.now(), log = console.log, jedaMetMs } = {}) {
+  const wilayah = [];
+  let sumber = "Open-Meteo";
+  for (const w of WILAYAH) {
+    const { kolom, baris, titik } = titikWilayah(w);
+    let data;
+    try {
+      data = await ambilOpenMeteo(titik, ambil);
+    } catch (e) {
+      log(`${w.id}: ${e.message}; beralih ke MET Norway`);
+      data = await ambilMetNorway(titik, ambil, jedaMetMs);
+      sumber = "MET Norway";
+    }
+    const waktu = jamKeluaran(sekarangMs);
+    wilayah.push(susunKisi(w, kolom, baris, titik.length, waktu, (i, t) => nilaiPada(data[i], t), sekarangMs));
+    log(`${w.id}: ${titik.length} titik dari ${sumber}`);
+  }
+  return { skema: 1, sumber, dibuatPada: sekarangMs, wilayah };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const keluar = process.argv[2] ?? "keluaran/wilayah.json";
+  const berkas = await buatBerkas();
+  await mkdir(dirname(keluar), { recursive: true });
+  await writeFile(keluar, JSON.stringify(berkas));
+  console.log(`Ditulis ${keluar}`);
+}
