@@ -10,14 +10,22 @@
 //
 // Format keluaran sama dengan kisi yang disimpan aplikasi (src/lib/kuotaCuaca.ts: kemasGrid/bukaGrid).
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Tiap wilayah paling banyak 575 titik, di bawah batas Open-Meteo 600 panggilan per menit; antar-wilayah diberi jeda.
 export const WILAYAH = [
-  // Kalimantan Utara: Krayan, Malinau, Bulungan, Tarakan, Nunukan dan sekitarnya
-  { id: "kaltara", nama: "Kalimantan Utara", utara: 4.75, selatan: 1.0, barat: 114.5, timur: 118.25, langkah: 0.25 }
+  // Kalimantan Utara: Krayan, Malinau, Bulungan, Tarakan, Nunukan dan sekitarnya (rapat)
+  { id: "kaltara", nama: "Kalimantan Utara", utara: 4.75, selatan: 1.0, barat: 114.5, timur: 118.25, langkah: 0.25 },
+  // Seluruh Kalimantan (lebih renggang), untuk peta yang diperkecil atau lokasi di luar Kaltara
+  { id: "kalimantan", nama: "Kalimantan", utara: 7.5, selatan: -4.5, barat: 108.5, timur: 119.5, langkah: 0.5 },
+  // Sumatera (lebih renggang)
+  { id: "sumatera", nama: "Sumatera", utara: 6.0, selatan: -6.0, barat: 95.0, timur: 106.0, langkah: 0.5 }
 ];
+
+/** Jeda antar-permintaan Open-Meteo agar jumlah titik per menit tetap di bawah 600 */
+const JEDA_ANTAR_WILAYAH_MS = 61_000;
 
 export const JUMLAH_JAM = 72;
 const USER_AGENT = "TitikTapak/1.0 (+https://github.com/zalukhunopal-tech/titik-tapak-rilis)";
@@ -186,30 +194,103 @@ export function nilaiPada(peta, t) {
 
 /* ---------- Utama ---------- */
 
-export async function buatBerkas({ ambil = fetch, sekarangMs = Date.now(), log = console.log, jedaMetMs } = {}) {
+/**
+ * Ambil semua wilayah. Wilayah yang gagal dari kedua sumber dilewati (berkas lamanya tetap dipakai oleh
+ * langkah terbit di workflow), sehingga satu wilayah yang gagal tidak menghapus yang lain.
+ */
+export async function buatBerkas({
+  ambil = fetch,
+  sekarangMs = Date.now(),
+  log = console.log,
+  jedaMetMs,
+  jedaAntarWilayahMs = JEDA_ANTAR_WILAYAH_MS,
+  wilayahDipakai = WILAYAH
+} = {}) {
   const wilayah = [];
-  let sumber = "Open-Meteo";
-  for (const w of WILAYAH) {
+  const sumberPerWilayah = {};
+  let pernahOpenMeteo = false;
+  for (const w of wilayahDipakai) {
     const { kolom, baris, titik } = titikWilayah(w);
     let data;
+    let sumber = "Open-Meteo";
     try {
+      if (pernahOpenMeteo && jedaAntarWilayahMs) await jeda(jedaAntarWilayahMs);
+      pernahOpenMeteo = true;
       data = await ambilOpenMeteo(titik, ambil);
     } catch (e) {
       log(`${w.id}: ${e.message}; beralih ke MET Norway`);
-      data = await ambilMetNorway(titik, ambil, jedaMetMs);
-      sumber = "MET Norway";
+      try {
+        data = await ambilMetNorway(titik, ambil, jedaMetMs);
+        sumber = "MET Norway";
+      } catch (e2) {
+        log(`${w.id}: dilewati, ${e2.message}`);
+        continue;
+      }
     }
     const waktu = jamKeluaran(sekarangMs);
-    wilayah.push(susunKisi(w, kolom, baris, titik.length, waktu, (i, t) => nilaiPada(data[i], t), sekarangMs));
+    const kisi = susunKisi(w, kolom, baris, titik.length, waktu, (i, t) => nilaiPada(data[i], t), sekarangMs);
+    kisi.sumber = sumber;
+    kisi.langkah = w.langkah;
+    wilayah.push(kisi);
+    sumberPerWilayah[w.id] = sumber;
     log(`${w.id}: ${titik.length} titik dari ${sumber}`);
   }
+  const sumber = Object.values(sumberPerWilayah)[0] ?? "Open-Meteo";
   return { skema: 1, sumber, dibuatPada: sekarangMs, wilayah };
 }
 
+/** Berkas yang ditulis: satu per wilayah, indeks kecil, dan wilayah.json lama (Kaltara) untuk aplikasi versi lama */
+export function berkasKeluaran(hasil) {
+  const keluar = {};
+  for (const w of hasil.wilayah) {
+    keluar[`wilayah-${w.id}.json`] = { skema: 1, sumber: w.sumber, dibuatPada: hasil.dibuatPada, wilayah: [w] };
+  }
+  const kaltara = hasil.wilayah.find((w) => w.id === "kaltara");
+  if (kaltara) keluar["wilayah.json"] = { skema: 1, sumber: kaltara.sumber, dibuatPada: hasil.dibuatPada, wilayah: [kaltara] };
+  return keluar;
+}
+
+/** Indeks semua wilayah yang berkasnya ada (yang baru dibuat dan yang tersisa dari jalan sebelumnya) */
+export function buatIndeks(berkasAda) {
+  const daftar = [];
+  for (const w of WILAYAH) {
+    const b = berkasAda[`wilayah-${w.id}.json`];
+    const kisi = b?.wilayah?.[0];
+    if (!kisi) continue;
+    daftar.push({
+      id: w.id,
+      nama: w.nama,
+      batas: { utara: w.utara, selatan: w.selatan, barat: w.barat, timur: w.timur },
+      langkah: w.langkah,
+      berkas: `wilayah-${w.id}.json`,
+      sumber: kisi.sumber ?? b.sumber,
+      diambilPada: kisi.diambilPada
+    });
+  }
+  return { skema: 1, wilayah: daftar };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const keluar = process.argv[2] ?? "keluaran/wilayah.json";
-  const berkas = await buatBerkas();
-  await mkdir(dirname(keluar), { recursive: true });
-  await writeFile(keluar, JSON.stringify(berkas));
-  console.log(`Ditulis ${keluar}`);
+  // Folder keluaran boleh berisi berkas dari jalan sebelumnya; yang gagal kali ini tetap dipakai
+  const folder = process.argv[2] ?? "keluaran";
+  await mkdir(folder, { recursive: true });
+  const hasil = await buatBerkas();
+  if (hasil.wilayah.length === 0) {
+    console.error("Semua wilayah gagal diambil");
+    process.exit(1);
+  }
+  for (const [nama, isi] of Object.entries(berkasKeluaran(hasil))) {
+    await writeFile(join(folder, nama), JSON.stringify(isi));
+  }
+  const ada = {};
+  for (const nama of await readdir(folder)) {
+    if (!/^wilayah-[a-z]+\.json$/.test(nama)) continue;
+    try {
+      ada[nama] = JSON.parse(await readFile(join(folder, nama), "utf8"));
+    } catch {
+      /* berkas rusak dilewati */
+    }
+  }
+  await writeFile(join(folder, "indeks.json"), JSON.stringify(buatIndeks(ada)));
+  console.log(`Ditulis ke ${folder}: ${Object.keys(ada).join(", ")}`);
 }

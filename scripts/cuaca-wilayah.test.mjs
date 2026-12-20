@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WILAYAH, buatBerkas, nilaiPada, titikWilayah, uraiMetNorway } from "./cuaca-wilayah.mjs";
+import { WILAYAH, berkasKeluaran, buatBerkas, buatIndeks, nilaiPada, titikWilayah, uraiMetNorway } from "./cuaca-wilayah.mjs";
+
+const KALTARA = [WILAYAH[0]];
 
 const SEKARANG = Date.UTC(2026, 11, 20, 15, 20);
 
@@ -53,7 +55,7 @@ test("kisi Kaltara 0,25 derajat = 16 x 16 titik, di bawah batas 600 panggilan pe
 });
 
 test("berkas dari Open-Meteo: 72 jam mulai jam sekarang, angka dibulatkan", async () => {
-  const b = await buatBerkas({ ambil: async (url) => respon(200, jawabanOpenMeteo(url)), sekarangMs: SEKARANG, log: () => {} });
+  const b = await buatBerkas({ ambil: async (url) => respon(200, jawabanOpenMeteo(url)), sekarangMs: SEKARANG, log: () => {}, wilayahDipakai: KALTARA });
   assert.equal(b.sumber, "Open-Meteo");
   const w = b.wilayah[0];
   assert.equal(w.waktu.length, 72);
@@ -74,7 +76,8 @@ test("Open-Meteo menolak 429: beralih ke MET Norway dengan User-Agent aplikasi",
     },
     sekarangMs: SEKARANG,
     log: () => {},
-    jedaMetMs: 0
+    jedaMetMs: 0,
+    wilayahDipakai: KALTARA
   });
   assert.equal(b.sumber, "MET Norway");
   assert.ok([...agen][0].startsWith("TitikTapak/1.0"));
@@ -90,4 +93,37 @@ test("nilai di antara selang 6 jam memakai jam terdekat sebelumnya", () => {
   const p = uraiMetNorway(jawabanMet());
   const t = Date.UTC(2026, 11, 20, 15) + 63 * 3_600_000;
   assert.equal(nilaiPada(p, t).suhu, 24);
+});
+
+test("semua wilayah di bawah 600 titik per permintaan", () => {
+  for (const w of WILAYAH) assert.ok(titikWilayah(w).titik.length < 600, w.id);
+  assert.deepEqual(WILAYAH.map((w) => w.id), ["kaltara", "kalimantan", "sumatera"]);
+});
+
+test("wilayah yang gagal dari kedua sumber dilewati, yang lain tetap terbit; berkas per wilayah dan indeks", async () => {
+  const b = await buatBerkas({
+    ambil: async (url) => {
+      // Sumatera (bujur 95..106) gagal di kedua sumber
+      if (url.includes("open-meteo")) {
+        const lng = new URL(url).searchParams.get("longitude").split(",").map(Number);
+        if (lng[0] < 107) return respon(503, {});
+        return respon(200, jawabanOpenMeteo(url));
+      }
+      return respon(503, {});
+    },
+    sekarangMs: SEKARANG,
+    log: () => {},
+    jedaMetMs: 0,
+    jedaAntarWilayahMs: 0
+  });
+  assert.deepEqual(b.wilayah.map((w) => w.id), ["kaltara", "kalimantan"]);
+  const keluar = berkasKeluaran(b);
+  assert.deepEqual(Object.keys(keluar).sort(), ["wilayah-kalimantan.json", "wilayah-kaltara.json", "wilayah.json"]);
+  assert.equal(keluar["wilayah.json"].wilayah[0].id, "kaltara");
+  // Berkas Sumatera dari jalan sebelumnya tetap masuk indeks
+  const lama = { skema: 1, wilayah: [{ id: "sumatera", sumber: "MET Norway", diambilPada: SEKARANG - 3_600_000 }] };
+  const indeks = buatIndeks({ ...keluar, "wilayah-sumatera.json": lama });
+  assert.deepEqual(indeks.wilayah.map((w) => w.id), ["kaltara", "kalimantan", "sumatera"]);
+  assert.equal(indeks.wilayah[0].langkah, 0.25);
+  assert.equal(indeks.wilayah[2].diambilPada, SEKARANG - 3_600_000);
 });
