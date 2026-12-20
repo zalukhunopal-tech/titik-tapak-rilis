@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WILAYAH, berkasKeluaran, buatBerkas, buatIndeks, nilaiPada, titikWilayah, uraiMetNorway } from "./cuaca-wilayah.mjs";
+import {
+  TITIK_PER_PERMINTAAN,
+  WILAYAH,
+  berkasKeluaran,
+  buatBerkas,
+  buatIndeks,
+  nilaiPada,
+  panggilanPerHari,
+  perluDiambil,
+  titikWilayah,
+  uraiMetNorway
+} from "./cuaca-wilayah.mjs";
 
 const KALTARA = [WILAYAH[0]];
 
@@ -95,9 +106,50 @@ test("nilai di antara selang 6 jam memakai jam terdekat sebelumnya", () => {
   assert.equal(nilaiPada(p, t).suhu, 24);
 });
 
-test("semua wilayah di bawah 600 titik per permintaan", () => {
-  for (const w of WILAYAH) assert.ok(titikWilayah(w).titik.length < 600, w.id);
-  assert.deepEqual(WILAYAH.map((w) => w.id), ["kaltara", "kalimantan", "sumatera"]);
+test("jatah Open-Meteo: di bawah 9.000 panggilan per hari dan 5.000 per jam", () => {
+  assert.deepEqual(WILAYAH.map((w) => w.id), ["kaltara", "kalimantan", "sumatera", "indonesia"]);
+  assert.ok(panggilanPerHari() < 9000, String(panggilanPerHari()));
+  const semua = WILAYAH.reduce((n, w) => n + titikWilayah(w).titik.length, 0);
+  assert.ok(semua < 5000, String(semua));
+  assert.ok(TITIK_PER_PERMINTAAN * 2 < 600);
+  assert.equal(titikWilayah(WILAYAH[3]).titik.length, 912);
+});
+
+test("permintaan Open-Meteo dipecah paling banyak 240 titik, hasil tetap urut", async () => {
+  const ukuran = [];
+  const b = await buatBerkas({
+    ambil: async (url) => {
+      ukuran.push(new URL(url).searchParams.get("latitude").split(",").length);
+      return respon(200, jawabanOpenMeteo(url));
+    },
+    sekarangMs: SEKARANG,
+    log: () => {},
+    jedaAntarPermintaanMs: 0,
+    wilayahDipakai: [WILAYAH[1]]
+  });
+  assert.deepEqual(ukuran, [240, 240, 95]);
+  assert.equal(b.wilayah[0].suhu[0].length, 575);
+});
+
+test("wilayah yang berkasnya masih segar tidak diambil lagi", async () => {
+  const diminta = [];
+  const b = await buatBerkas({
+    ambil: async (url) => {
+      diminta.push(url);
+      return respon(200, jawabanOpenMeteo(url));
+    },
+    sekarangMs: SEKARANG,
+    log: () => {},
+    jedaAntarPermintaanMs: 0,
+    wilayahDipakai: [WILAYAH[0], WILAYAH[3]],
+    // Kaltara (tiap 3 jam) diambil 2 jam 50 menit lalu: perlu; Indonesia (tiap 12 jam) 5 jam lalu: masih segar
+    diambilSebelumnya: { kaltara: SEKARANG - 170 * 60_000, indonesia: SEKARANG - 5 * 3_600_000 }
+  });
+  assert.deepEqual(b.wilayah.map((w) => w.id), ["kaltara"]);
+  assert.equal(b.jatuhTempo, 1);
+  assert.equal(diminta.length, 2);
+  assert.equal(perluDiambil(WILAYAH[0], SEKARANG - 60 * 60_000, SEKARANG), false);
+  assert.equal(perluDiambil(WILAYAH[0], undefined, SEKARANG), true);
 });
 
 test("wilayah yang gagal dari kedua sumber dilewati, yang lain tetap terbit; berkas per wilayah dan indeks", async () => {
@@ -114,7 +166,7 @@ test("wilayah yang gagal dari kedua sumber dilewati, yang lain tetap terbit; ber
     sekarangMs: SEKARANG,
     log: () => {},
     jedaMetMs: 0,
-    jedaAntarWilayahMs: 0
+    jedaAntarPermintaanMs: 0
   });
   assert.deepEqual(b.wilayah.map((w) => w.id), ["kaltara", "kalimantan"]);
   const keluar = berkasKeluaran(b);
@@ -126,4 +178,10 @@ test("wilayah yang gagal dari kedua sumber dilewati, yang lain tetap terbit; ber
   assert.deepEqual(indeks.wilayah.map((w) => w.id), ["kaltara", "kalimantan", "sumatera"]);
   assert.equal(indeks.wilayah[0].langkah, 0.25);
   assert.equal(indeks.wilayah[2].diambilPada, SEKARANG - 3_600_000);
+  assert.equal(indeks.wilayah[0].cadangan, undefined);
+  // Wilayah cadangan ditandai di indeks
+  const indo = { skema: 1, wilayah: [{ id: "indonesia", sumber: "Open-Meteo", diambilPada: SEKARANG }] };
+  const indeks2 = buatIndeks({ "wilayah-indonesia.json": indo });
+  assert.equal(indeks2.wilayah[0].cadangan, true);
+  assert.equal(indeks2.wilayah[0].langkah, 1);
 });

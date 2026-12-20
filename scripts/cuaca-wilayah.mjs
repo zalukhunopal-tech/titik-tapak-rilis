@@ -1,9 +1,12 @@
 // Prakiraan cuaca per wilayah untuk aplikasi Titik Tapak.
 //
-// Dijalankan tiap jam oleh .github/workflows/cuaca-wilayah.yml (repo publik: menit Actions gratis).
-// Mengambil prakiraan per jam untuk kisi tetap tiap wilayah sekali saja, lalu menulis satu berkas JSON yang dibaca
-// semua HP. Dengan begitu jumlah akun tidak menambah permintaan ke layanan cuaca, dan batas harian per IP di
-// jaringan pengguna (Open-Meteo gratis: 10.000 panggilan per hari per IP) tidak lagi menghentikan cuaca.
+// Dijalankan dua kali per jam oleh .github/workflows/cuaca-wilayah.yml (repo publik: menit Actions gratis), tetapi
+// tiap wilayah hanya diambil bila berkasnya sudah lebih tua dari selang wilayah itu (setiapJam). Hasilnya satu
+// berkas JSON per wilayah yang dibaca semua HP, jadi jumlah akun tidak menambah permintaan ke layanan cuaca.
+//
+// Jatah Open-Meteo gratis (non-komersial) dihitung per aplikasi dan per IP: 10.000 panggilan per hari, 5.000 per
+// jam, 600 per menit; satu titik = satu panggilan. Selang tiap wilayah dipilih supaya jumlah hariannya tetap di
+// bawah 9.000 (lihat panggilanPerHari dan ujinya), sehingga jadwal ini memakai jatah dengan wajar.
 //
 // Sumber utama Open-Meteo; bila menolak (mis. kode 429) dipakai MET Norway (Locationforecast 2.0, CC BY 4.0),
 // yang meminta User-Agent berisi nama aplikasi dan alamat kontak (di sini alamat repo ini).
@@ -14,18 +17,46 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Tiap wilayah paling banyak 575 titik, di bawah batas Open-Meteo 600 panggilan per menit; antar-wilayah diberi jeda.
+// setiapJam: selang pengambilan. Prakiraan model global (ECMWF, GFS) di Indonesia diperbarui tiap 6 jam dan berkas
+// berisi 72 jam, jadi selang ini tidak membuat cuaca di aplikasi basi.
 export const WILAYAH = [
   // Kalimantan Utara: Krayan, Malinau, Bulungan, Tarakan, Nunukan dan sekitarnya (rapat)
-  { id: "kaltara", nama: "Kalimantan Utara", utara: 4.75, selatan: 1.0, barat: 114.5, timur: 118.25, langkah: 0.25 },
+  { id: "kaltara", nama: "Kalimantan Utara", utara: 4.75, selatan: 1.0, barat: 114.5, timur: 118.25, langkah: 0.25, setiapJam: 3 },
   // Seluruh Kalimantan (lebih renggang), untuk peta yang diperkecil atau lokasi di luar Kaltara
-  { id: "kalimantan", nama: "Kalimantan", utara: 7.5, selatan: -4.5, barat: 108.5, timur: 119.5, langkah: 0.5 },
+  { id: "kalimantan", nama: "Kalimantan", utara: 7.5, selatan: -4.5, barat: 108.5, timur: 119.5, langkah: 0.5, setiapJam: 6 },
   // Sumatera (lebih renggang)
-  { id: "sumatera", nama: "Sumatera", utara: 6.0, selatan: -6.0, barat: 95.0, timur: 106.0, langkah: 0.5 }
+  { id: "sumatera", nama: "Sumatera", utara: 6.0, selatan: -6.0, barat: 95.0, timur: 106.0, langkah: 0.5, setiapJam: 6 },
+  // Seluruh Indonesia (renggang, 1 derajat): cadangan, dipakai aplikasi hanya bila permintaan langsung ke
+  // Open-Meteo dari HP ditolak atau gagal, supaya peta tetap berisi cuaca di mana pun
+  {
+    id: "indonesia",
+    nama: "Indonesia",
+    utara: 6.5,
+    selatan: -11.5,
+    barat: 94.5,
+    timur: 141.5,
+    langkah: 1,
+    setiapJam: 12,
+    cadangan: true
+  }
 ];
 
-/** Jeda antar-permintaan Open-Meteo agar jumlah titik per menit tetap di bawah 600 */
-const JEDA_ANTAR_WILAYAH_MS = 61_000;
+/** Titik per permintaan Open-Meteo (alamat tetap pendek) dan jeda antar-permintaan: paling banyak ~480 per menit */
+export const TITIK_PER_PERMINTAAN = 240;
+const JEDA_ANTAR_PERMINTAAN_MS = 30_000;
+/** Berkas dianggap perlu diperbarui sedikit lebih awal dari selangnya, karena jadwal GitHub tidak tepat waktu */
+const KELONGGARAN_MS = 20 * 60_000;
+
+/** Perkiraan panggilan Open-Meteo per hari bila semua wilayah diambil tepat pada selangnya */
+export function panggilanPerHari(daftar = WILAYAH) {
+  return daftar.reduce((n, w) => n + titikWilayah(w).titik.length * Math.ceil(24 / w.setiapJam), 0);
+}
+
+/** True bila berkas wilayah ini perlu diambil lagi (belum ada, atau lebih tua dari selangnya) */
+export function perluDiambil(w, diambilPada, sekarangMs) {
+  if (!Number.isFinite(diambilPada)) return true;
+  return sekarangMs - diambilPada >= w.setiapJam * 3_600_000 - KELONGGARAN_MS;
+}
 
 export const JUMLAH_JAM = 72;
 const USER_AGENT = "TitikTapak/1.0 (+https://github.com/zalukhunopal-tech/titik-tapak-rilis)";
@@ -127,10 +158,16 @@ export function uraiOpenMeteo(json, n) {
   });
 }
 
-async function ambilOpenMeteo(titik, ambil) {
-  const res = await ambil(urlOpenMeteo(titik), { headers: { "User-Agent": USER_AGENT } });
-  if (!res.ok) throw new Error(`Open-Meteo menolak (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  return uraiOpenMeteo(await res.json(), titik.length);
+async function ambilOpenMeteo(titik, ambil, jedaMs, sebelum) {
+  const hasil = [];
+  for (let i = 0; i < titik.length; i += TITIK_PER_PERMINTAAN) {
+    await sebelum(jedaMs);
+    const bagian = titik.slice(i, i + TITIK_PER_PERMINTAAN);
+    const res = await ambil(urlOpenMeteo(bagian), { headers: { "User-Agent": USER_AGENT } });
+    if (!res.ok) throw new Error(`Open-Meteo menolak (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    hasil.push(...uraiOpenMeteo(await res.json(), bagian.length));
+  }
+  return hasil;
 }
 
 /* ---------- MET Norway ---------- */
@@ -203,20 +240,31 @@ export async function buatBerkas({
   sekarangMs = Date.now(),
   log = console.log,
   jedaMetMs,
-  jedaAntarWilayahMs = JEDA_ANTAR_WILAYAH_MS,
-  wilayahDipakai = WILAYAH
+  jedaAntarPermintaanMs = JEDA_ANTAR_PERMINTAAN_MS,
+  wilayahDipakai = WILAYAH,
+  /** id wilayah -> diambilPada berkas yang sudah terbit; wilayah yang masih segar dilewati */
+  diambilSebelumnya = {}
 } = {}) {
   const wilayah = [];
   const sumberPerWilayah = {};
   let pernahOpenMeteo = false;
+  // Jeda sebelum tiap permintaan Open-Meteo kecuali yang pertama
+  const sebelum = async (ms) => {
+    if (pernahOpenMeteo && ms) await jeda(ms);
+    pernahOpenMeteo = true;
+  };
+  let jatuhTempo = 0;
   for (const w of wilayahDipakai) {
+    if (!perluDiambil(w, diambilSebelumnya[w.id], sekarangMs)) {
+      log(`${w.id}: masih segar, dilewati`);
+      continue;
+    }
+    jatuhTempo++;
     const { kolom, baris, titik } = titikWilayah(w);
     let data;
     let sumber = "Open-Meteo";
     try {
-      if (pernahOpenMeteo && jedaAntarWilayahMs) await jeda(jedaAntarWilayahMs);
-      pernahOpenMeteo = true;
-      data = await ambilOpenMeteo(titik, ambil);
+      data = await ambilOpenMeteo(titik, ambil, jedaAntarPermintaanMs, sebelum);
     } catch (e) {
       log(`${w.id}: ${e.message}; beralih ke MET Norway`);
       try {
@@ -236,7 +284,7 @@ export async function buatBerkas({
     log(`${w.id}: ${titik.length} titik dari ${sumber}`);
   }
   const sumber = Object.values(sumberPerWilayah)[0] ?? "Open-Meteo";
-  return { skema: 1, sumber, dibuatPada: sekarangMs, wilayah };
+  return { skema: 1, sumber, dibuatPada: sekarangMs, wilayah, jatuhTempo };
 }
 
 /** Berkas yang ditulis: satu per wilayah, indeks kecil, dan wilayah.json lama (Kaltara) untuk aplikasi versi lama */
@@ -263,6 +311,7 @@ export function buatIndeks(berkasAda) {
       batas: { utara: w.utara, selatan: w.selatan, barat: w.barat, timur: w.timur },
       langkah: w.langkah,
       berkas: `wilayah-${w.id}.json`,
+      ...(w.cadangan ? { cadangan: true } : {}),
       sumber: kisi.sumber ?? b.sumber,
       diambilPada: kisi.diambilPada
     });
@@ -274,23 +323,42 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // Folder keluaran boleh berisi berkas dari jalan sebelumnya; yang gagal kali ini tetap dipakai
   const folder = process.argv[2] ?? "keluaran";
   await mkdir(folder, { recursive: true });
-  const hasil = await buatBerkas();
+  const bacaAda = async () => {
+    const ada = {};
+    for (const nama of await readdir(folder)) {
+      if (!/^wilayah-[a-z]+\.json$/.test(nama)) continue;
+      try {
+        ada[nama] = JSON.parse(await readFile(join(folder, nama), "utf8"));
+      } catch {
+        /* berkas rusak dilewati */
+      }
+    }
+    return ada;
+  };
+  const diambilSebelumnya = {};
+  for (const [nama, isi] of Object.entries(await bacaAda())) {
+    const kisi = isi?.wilayah?.[0];
+    if (kisi?.id && `wilayah-${kisi.id}.json` === nama) diambilSebelumnya[kisi.id] = kisi.diambilPada;
+  }
+  const hasil = await buatBerkas({ diambilSebelumnya });
+  // Dibaca langkah terbit di workflow: tidak ada yang baru berarti tidak ada commit
+  const tandai = async (berubah) => {
+    if (process.env.GITHUB_OUTPUT) await writeFile(process.env.GITHUB_OUTPUT, `berubah=${berubah}\n`, { flag: "a" });
+  };
   if (hasil.wilayah.length === 0) {
-    console.error("Semua wilayah gagal diambil");
-    process.exit(1);
+    await tandai(false);
+    if (hasil.jatuhTempo > 0) {
+      console.error("Semua wilayah yang perlu diperbarui gagal diambil; berkas lama tetap terbit");
+      process.exit(1);
+    }
+    console.log("Semua wilayah masih segar; tidak ada yang diambil");
+    process.exit(0);
   }
   for (const [nama, isi] of Object.entries(berkasKeluaran(hasil))) {
     await writeFile(join(folder, nama), JSON.stringify(isi));
   }
-  const ada = {};
-  for (const nama of await readdir(folder)) {
-    if (!/^wilayah-[a-z]+\.json$/.test(nama)) continue;
-    try {
-      ada[nama] = JSON.parse(await readFile(join(folder, nama), "utf8"));
-    } catch {
-      /* berkas rusak dilewati */
-    }
-  }
+  const ada = await bacaAda();
   await writeFile(join(folder, "indeks.json"), JSON.stringify(buatIndeks(ada)));
+  await tandai(true);
   console.log(`Ditulis ke ${folder}: ${Object.keys(ada).join(", ")}`);
 }
