@@ -1,10 +1,13 @@
 name: Prakiraan cuaca wilayah
-# Tiap jam mengambil prakiraan cuaca untuk kisi tetap wilayah kerja (scripts/cuaca-wilayah.mjs) dan menerbitkannya
-# sebagai satu berkas di cabang cuaca-data. Aplikasi Titik Tapak membaca berkas itu, jadi berapa pun akun yang
-# membuka cuaca, layanan cuaca hanya dihubungi sekali per jam. Repo ini publik sehingga menit Actions tidak berbayar.
+# Mengambil prakiraan cuaca untuk kisi tetap tiap wilayah (scripts/cuaca-wilayah.mjs) dan menerbitkannya di cabang
+# cuaca-data. Aplikasi Titik Tapak membaca berkas itu, jadi berapa pun akun yang membuka cuaca, layanan cuaca hanya
+# dihubungi oleh jadwal ini. Tiap wilayah diambil sesuai selangnya (3 sampai 12 jam), di bawah jatah harian
+# Open-Meteo. Repo ini publik sehingga menit Actions tidak berbayar.
 on:
   schedule:
-    - cron: "7 * * * *"
+    # Dua kali per jam di menit yang tidak ramai: jadwal GitHub sering terlambat atau terlewat. Jalan yang
+    # menemukan semua berkas masih segar tidak menghubungi layanan cuaca dan tidak membuat commit.
+    - cron: "13,43 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -19,7 +22,7 @@ concurrency:
 jobs:
   terbitkan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,15 +30,21 @@ jobs:
           node-version: 22
       - name: Uji skrip
         run: node --test scripts/cuaca-wilayah.test.mjs
+      - name: Ambil berkas jalan sebelumnya (dipakai bila satu wilayah gagal)
+        run: |
+          git clone -q --depth 1 -b cuaca-data "https://github.com/${GITHUB_REPOSITORY}.git" keluaran || mkdir -p keluaran
+          rm -rf keluaran/.git
       - name: Ambil prakiraan
-        run: node scripts/cuaca-wilayah.mjs keluaran/wilayah.json
+        id: ambil
+        run: node scripts/cuaca-wilayah.mjs keluaran
       - name: Terbitkan ke cabang cuaca-data (satu commit, riwayat lama diganti)
+        if: steps.ambil.outputs.berubah == 'true'
         run: |
           cd keluaran
           git init -q -b cuaca-data
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add wilayah.json
+          git add -A
           git commit -q -m "Prakiraan cuaca $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" cuaca-data
         env:
