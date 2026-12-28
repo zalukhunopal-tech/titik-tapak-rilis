@@ -83,6 +83,13 @@ latar belakang</td>
 tampil selama perekaman</td>
 </tr>
 <tr class="odd">
+<td>Posisi saat aplikasi terbuka</td>
+<td>Posisi terakhir (GPS, atau posisi peta bila GPS belum ada), status,
+dan baterai HP</td>
+<td>Berkala, sekitar tiap 30 detik, selama Anda sudah masuk, aplikasi
+terbuka di layar, dan HP tersambung internet</td>
+</tr>
+<tr class="odd">
 <td>Foto dan memo suara</td>
 <td>Foto (paling besar 2 MB) dan memo suara (paling lama 30 detik) yang
 Anda lampirkan</td>
@@ -95,8 +102,7 @@ Anda lampirkan</td>
 </tr>
 <tr class="odd">
 <td>Data tim</td>
-<td>Kode tim, nama tim, tugas, status selesai, serta lokasi, status, dan
-baterai HP Anda saat aplikasi dibuka</td>
+<td>Kode tim, nama tim, tugas, dan status selesai</td>
 <td>Hanya bila Anda bergabung dengan tim dan menyetujuinya</td>
 </tr>
 <tr class="even">
@@ -107,7 +113,7 @@ baterai HP Anda saat aplikasi dibuka</td>
 <tr class="odd">
 <td>Data teknis</td>
 <td>Waktu masuk, sesi, waktu sinkron, versi aplikasi, alamat IP di
-catatan server</td>
+catatan server, dan laporan galat (isi galat, jenis HP, nama akun)</td>
 <td>Saat aplikasi terhubung ke server</td>
 </tr>
 </tbody>
@@ -156,8 +162,9 @@ pertanyaan Anda</td>
 <td>Pelaksanaan perjanjian</td>
 </tr>
 <tr class="even">
-<td>Menyelidiki gangguan dan penyalahgunaan</td>
-<td>Data teknis</td>
+<td>Menyelidiki gangguan dan penyalahgunaan, serta membantu pengguna di
+lapangan</td>
+<td>Data teknis, posisi saat aplikasi terbuka</td>
 <td>Kepentingan yang sah menjaga layanan tetap aman</td>
 </tr>
 </tbody>
@@ -183,9 +190,9 @@ orang lain dan wilayah adat</h2>
 batas wilayah adat. Anda atau lembaga Anda bertanggung jawab memperoleh
 izin dari orang yang bersangkutan dan persetujuan masyarakat sebelum
 mengumpulkan dan membagikan data seperti itu. Kami memperlakukan data
-survei sebagai milik Anda atau lembaga Anda, dan tidak membuka atau
-memakainya kecuali untuk menjalankan layanan, atas permintaan Anda, atau
-karena diwajibkan hukum.</p>
+survei sebagai milik Anda atau lembaga Anda. Administrator layanan bisa
+membuka data yang sudah tersinkron, tetapi hanya untuk menjalankan
+layanan, atas permintaan Anda, atau karena diwajibkan hukum.</p>
 <h2 id="6-pihak-yang-ikut-memproses-data">6. Pihak yang ikut memproses
 data</h2>
 <table>
@@ -211,12 +218,20 @@ data</h2>
 <td>Pusat data Google</td>
 </tr>
 <tr class="odd">
-<td>Penyedia peta dasar (Esri, OpenStreetMap, OpenTopoMap) dan data
-ketinggian di Amazon Web Services</td>
+<td>Penyedia peta dasar (Esri, Google, OpenStreetMap, OpenTopoMap) dan
+data ketinggian di Amazon Web Services</td>
 <td>Menampilkan peta</td>
 <td>Permintaan ubin peta untuk area yang Anda lihat, beserta alamat
 IP</td>
 <td>Luar negeri</td>
+</tr>
+<tr class="odd">
+<td>OpenStreetMap lewat Overpass (server di Jerman, cadangan di Rusia),
+Badan Informasi Geospasial, dan Kementerian Kehutanan</td>
+<td>Mengisi jalan, sungai, batas wilayah, dan kawasan di Layout
+(Pro)</td>
+<td>Batas area yang Anda cetak, beserta alamat IP; bukan data akun</td>
+<td>Indonesia dan luar negeri</td>
 </tr>
 <tr class="even">
 <td>Element 84 Earth Search dan arsip Sentinel-2 di Amazon Web
@@ -247,8 +262,10 @@ penyimpanan dipindahkan ke penyedia basis data lain.</p>
 <h2 id="7-keamanan">7. Keamanan</h2>
 <ul>
 <li>Semua pengiriman data memakai koneksi terenkripsi (HTTPS).</li>
-<li>Akses ke data dibatasi per akun: akun lain tidak bisa membaca data
-Anda, kecuali pemilik tim yang Anda setujui.</li>
+<li>Akses ke data dibatasi per akun: pengguna lain tidak bisa
+membaca data Anda, kecuali pemilik tim yang Anda setujui dan penerima
+data yang Anda kirim sendiri. Administrator layanan bisa membuka data
+yang tersinkron dan posisi terakhir Anda, sesuai bagian 3 dan 5.</li>
 <li>Kata sandi tidak disimpan dalam bentuk teks asli.</li>
 <li>Bila terjadi kegagalan pelindungan data pribadi, kami memberi tahu
 Anda dan lembaga pengawas PDP secara tertulis paling lambat 3x24 jam,
@@ -278,9 +295,19 @@ permanen</td>
 <td>30 hari, lalu dibuang</td>
 </tr>
 <tr class="even">
-<td>Data setelah akun dihapus</td>
+<td>Data akun, profil, posisi, data tim, dan kiriman setelah akun
+dihapus</td>
 <td>Dihapus paling lambat 14 hari setelah permintaan, kecuali yang wajib
 disimpan menurut hukum</td>
+</tr>
+<tr class="even">
+<td>Data survei setelah akun dihapus</td>
+<td>Disimpan tanpa nama Anda, kecuali Anda meminta data itu ikut
+dihapus</td>
+</tr>
+<tr class="even">
+<td>Posisi saat aplikasi terbuka</td>
+<td>Hanya posisi terakhir; yang lama langsung tertimpa</td>
 </tr>
 <tr class="odd">
 <td>Catatan pembayaran</td>
@@ -314,8 +341,11 @@ kami terima. Kami bisa meminta bukti bahwa Anda pemilik akun.</p>
 aplikasi sudah tidak terpasang, kirim email ke <a
 href="mailto:zalukhunopal@gmail.com">zalukhunopal@gmail.com</a> dari
 alamat terdaftar dengan judul “Hapus akun Titik Tapak Pro”. Kami
-menghapus data akun, data profil, lokasi, data tim, dan data survei yang
-hanya milik Anda. Data survei yang dikumpulkan untuk lembaga lewat tim
+menghapus data akun, data profil, posisi terakhir, data tim, dan kiriman
+data. Data survei yang sudah terkirim tetap disimpan tanpa nama Anda.
+Bila Anda ingin data survei ikut dihapus, hapus dulu dari aplikasi atau
+tulis permintaan itu di kolom alasan atau di email, dan kami
+menghapusnya dalam batas waktu yang sama. Data survei yang dikumpulkan untuk lembaga lewat tim
 mengikuti keputusan lembaga itu sebagai pengendali.</p>
 <h2 id="11-anak-anak">11. Anak-anak</h2>
 <p>Titik Tapak Pro hanya untuk pengguna berusia 18 tahun ke atas. Kami
